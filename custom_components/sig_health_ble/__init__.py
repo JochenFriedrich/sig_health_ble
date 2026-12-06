@@ -76,6 +76,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
     )
 
+    if hasattr(coordinator, "async_cancel_timers"):
+        entry.async_on_unload(coordinator.async_cancel_timers)
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 

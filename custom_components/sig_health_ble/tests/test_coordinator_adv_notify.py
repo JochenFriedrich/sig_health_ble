@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from bleak import BleakError
+from homeassistant.core import CoreState
 
 from custom_components.sig_health_ble.ble_utils import PairingRequiresManualSetup
 from custom_components.sig_health_ble.adv_notify.coordinator import (
@@ -27,7 +28,16 @@ def _make_coordinator(
 ):
     hass = MagicMock()
     hass.data = {}
-    hass.async_create_task = lambda coro: asyncio.ensure_future(coro)
+    hass.state = CoreState.running
+    def _create_task(coro):
+        # Sync tests have no running loop; just discard the coroutine there.
+        try:
+            return asyncio.get_running_loop().create_task(coro)
+        except RuntimeError:
+            coro.close()
+            return None
+
+    hass.async_create_task = _create_task
 
     class TestScaleCoordinator(AdvNotifyCoordinator):
         def is_measurement_ready(self, service_info):
@@ -132,6 +142,87 @@ class TestPostFailureCooldown:
         with patch.object(coord, "_connect_and_read", new_callable=AsyncMock) as mock_conn:
             coord.handle_advertisement(si)
         mock_conn.assert_called_once()
+
+
+# ── Advertisement re-arming (HA dedups identical advertisements) ──────────────
+
+_MOD = "custom_components.sig_health_ble.adv_notify.coordinator"
+
+
+class TestAdvertisementRearm:
+    """Regression: after a failed pairing the next advertisement hits the
+    failure cooldown; identical follow-ups are deduplicated by HA, so the
+    coordinator must clear the advertisement history once the cooldown ends."""
+
+    def test_failure_cooldown_schedules_rearm(self):
+        coord = _make_coordinator()
+        coord._last_failed_attempt = datetime.now()
+        with patch(f"{_MOD}.async_call_later") as call_later, \
+             patch(f"{_MOD}.async_clear_advertisement_history") as clear, \
+             patch.object(coord, "_connect_and_read", new_callable=AsyncMock) as mock_conn:
+            coord.handle_advertisement(FakeServiceInfo())
+            mock_conn.assert_not_called()
+            call_later.assert_called_once()
+            delay = call_later.call_args.args[1]
+            assert COOLDOWN_AFTER_FAILURE.total_seconds() - 5 < delay <= COOLDOWN_AFTER_FAILURE.total_seconds() + 5
+            clear.assert_not_called()
+
+            # Fire the timer → history cleared, next advertisement can pass
+            call_later.call_args.args[2](datetime.now())
+            clear.assert_called_once_with(coord.hass, coord.address)
+            assert coord._rearm_unsub is None
+
+    def test_rearm_scheduled_only_once(self):
+        coord = _make_coordinator()
+        coord._last_failed_attempt = datetime.now()
+        with patch(f"{_MOD}.async_call_later") as call_later, \
+             patch.object(coord, "_connect_and_read", new_callable=AsyncMock):
+            coord.handle_advertisement(FakeServiceInfo())
+            coord.handle_advertisement(FakeServiceInfo())
+        call_later.assert_called_once()
+
+    def test_post_read_cooldown_schedules_rearm(self):
+        coord = _make_coordinator()
+        coord._last_successful_read = datetime.now()
+        with patch(f"{_MOD}.async_call_later") as call_later, \
+             patch.object(coord, "_connect_and_read", new_callable=AsyncMock):
+            coord.handle_advertisement(FakeServiceInfo())
+        call_later.assert_called_once()
+
+    def test_cancel_timers(self):
+        coord = _make_coordinator()
+        coord._last_failed_attempt = datetime.now()
+        unsub = MagicMock()
+        with patch(f"{_MOD}.async_call_later", return_value=unsub), \
+             patch.object(coord, "_connect_and_read", new_callable=AsyncMock):
+            coord.handle_advertisement(FakeServiceInfo())
+        coord.async_cancel_timers()
+        unsub.assert_called_once()
+        assert coord._rearm_unsub is None
+
+
+class TestStartupDeferral:
+    """Don't connect before HA is running: the passkey-reply automation
+    isn't attached yet, so pairing would time out."""
+
+    def test_defers_until_started(self):
+        coord = _make_coordinator()
+        coord.hass.state = CoreState.starting
+        with patch(f"{_MOD}.async_at_started") as at_started, \
+             patch(f"{_MOD}.async_clear_advertisement_history") as clear, \
+             patch.object(coord, "_connect_and_read", new_callable=AsyncMock) as mock_conn:
+            coord.handle_advertisement(FakeServiceInfo())
+            coord.handle_advertisement(FakeServiceInfo())
+            mock_conn.assert_not_called()
+            at_started.assert_called_once()
+
+            coord.hass.state = CoreState.running
+            at_started.call_args.args[1](coord.hass)
+            clear.assert_called_once_with(coord.hass, coord.address)
+            assert coord._startup_unsub is None
+
+            coord.handle_advertisement(FakeServiceInfo())
+            mock_conn.assert_called_once()
 
 
 # ── _connect_and_read state management ────────────────────────────────────────

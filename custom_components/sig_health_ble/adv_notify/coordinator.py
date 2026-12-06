@@ -6,6 +6,14 @@ Scale flow:
   3. Integration connects, performs optional UDS consent, reads GATT indications
   4. Post-read cooldown prevents reconnecting on every beacon
 
+Advertisement dedup caveat:
+  HA's Bluetooth manager only dispatches a callback when the advertisement
+  payload *changes*. A scale that keeps sending an identical "measurement
+  ready" advertisement is therefore delivered exactly once. Whenever a guard
+  (startup / cooldown) swallows such an advertisement we must re-arm delivery
+  later by clearing the advertisement history — otherwise the pending reading
+  is never pulled.
+
 Bonded-proxy pinning and repair-issue logic lives in BondedProxyMixin and is
 activated only when bonding_required is True (e.g. BF720, not BF105).
 
@@ -22,9 +30,17 @@ from typing import Any
 
 from bleak_retry_connector import establish_connection, BleakClientWithServiceCache
 
-from homeassistant.components.bluetooth import async_clear_advertisement_history
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CoreState, HomeAssistant, callback
+from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+
+try:  # newer HA re-exports it from habluetooth
+    from homeassistant.components.bluetooth import async_clear_advertisement_history
+except ImportError:  # pragma: no cover - depends on HA version
+    def async_clear_advertisement_history(hass: HomeAssistant, address: str) -> None:
+        from habluetooth import get_manager
+        get_manager().async_clear_advertisement_history(address)
 
 from ..ble_utils import ensure_paired, PairingRequiresManualSetup
 from ..const import PAIR_TIMEOUT
@@ -35,6 +51,8 @@ _POLL_INTERVAL = timedelta(minutes=2)
 
 COOLDOWN_AFTER_MEASUREMENT = timedelta(minutes=30)
 COOLDOWN_AFTER_FAILURE     = timedelta(minutes=2)
+# Small margin so the re-armed advertisement lands safely after cooldown expiry
+_REARM_MARGIN              = timedelta(seconds=2)
 
 
 class AdvNotifyCoordinator(BondedProxyMixin, DataUpdateCoordinator):
@@ -54,6 +72,8 @@ class AdvNotifyCoordinator(BondedProxyMixin, DataUpdateCoordinator):
         self._connecting = False
         self._last_successful_read: datetime | None = None
         self._last_failed_attempt: datetime | None = None
+        self._rearm_unsub: Any = None
+        self._startup_unsub: Any = None
 
         # BondedProxyMixin fields
         self.bonded_proxy = None
@@ -65,7 +85,7 @@ class AdvNotifyCoordinator(BondedProxyMixin, DataUpdateCoordinator):
         self.require_connectable: bool = True
         self.cooldown_after_measurement: timedelta = COOLDOWN_AFTER_MEASUREMENT
 
-    # ── Public API ────────────────────────────────────────────────────────────
+    # ── Public API ─────────────────────────────────────────────────────────────
 
     def handle_advertisement(self, service_info: Any) -> None:
         source = getattr(service_info, "source", None)
@@ -75,18 +95,34 @@ class AdvNotifyCoordinator(BondedProxyMixin, DataUpdateCoordinator):
 
         now = datetime.now()
 
+        # Guard 0: wait until HA has fully started. Devices that request a
+        # passkey via the proxy (esphome.passkey_request) need the automation
+        # that answers it — automations only attach their triggers once HA is
+        # running. Connecting earlier makes pairing time out.
+        if self.hass.state is not CoreState.running:
+            if self._startup_unsub is None:
+                _LOGGER.debug("[%s] HA not started yet – deferring connection", self.address)
+                self._startup_unsub = async_at_started(self.hass, self._async_on_hass_started)
+            return
+
         # Guard 1: post-read cooldown
         if self._last_successful_read is not None:
             elapsed = now - self._last_successful_read
             if elapsed < self.cooldown_after_measurement:
-                remaining = int((self.cooldown_after_measurement - elapsed).total_seconds() // 60)
-                _LOGGER.debug("[%s] Post-read cooldown (%dm remaining)", self.address, remaining)
+                remaining_td = self.cooldown_after_measurement - elapsed
+                _LOGGER.debug("[%s] Post-read cooldown (%dm remaining)",
+                              self.address, int(remaining_td.total_seconds() // 60))
+                self._schedule_rearm(remaining_td)
                 return
 
         # Guard 2: post-failure cooldown
         if self._last_failed_attempt is not None:
-            if (now - self._last_failed_attempt) < COOLDOWN_AFTER_FAILURE:
-                _LOGGER.debug("[%s] Post-failure cooldown", self.address)
+            elapsed = now - self._last_failed_attempt
+            if elapsed < COOLDOWN_AFTER_FAILURE:
+                remaining_td = COOLDOWN_AFTER_FAILURE - elapsed
+                _LOGGER.debug("[%s] Post-failure cooldown (%ds remaining)",
+                              self.address, int(remaining_td.total_seconds()))
+                self._schedule_rearm(remaining_td)
                 return
 
         # Guard 3: connectable flag
@@ -113,6 +149,51 @@ class AdvNotifyCoordinator(BondedProxyMixin, DataUpdateCoordinator):
     def is_measurement_ready(self, service_info: Any) -> bool:
         """Override to gate on advertisement payload. Default: always ready."""
         return True
+
+    @callback
+    def async_cancel_timers(self) -> None:
+        """Cancel pending re-arm / startup callbacks (call on entry unload)."""
+        if self._rearm_unsub is not None:
+            self._rearm_unsub()
+            self._rearm_unsub = None
+        if self._startup_unsub is not None:
+            self._startup_unsub()
+            self._startup_unsub = None
+
+    # ── Advertisement re-arming ───────────────────────────────────────────────
+
+    def _clear_advertisement_history(self) -> None:
+        try:
+            async_clear_advertisement_history(self.hass, self.address)
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("[%s] Could not clear advertisement history: %s", self.address, exc)
+
+    def _schedule_rearm(self, delay: timedelta) -> None:
+        """Clear advertisement history once *delay* has passed.
+
+        The advertisement that was just swallowed by a guard is now stored in
+        HA's history; identical follow-ups are deduplicated and never reach
+        us. Clearing the history after the guard expires lets the next
+        advertisement through again.
+        """
+        if self._rearm_unsub is not None:
+            return  # already scheduled
+
+        @callback
+        def _rearm(_now: Any) -> None:
+            self._rearm_unsub = None
+            _LOGGER.debug("[%s] Cooldown over – re-arming advertisement delivery", self.address)
+            self._clear_advertisement_history()
+
+        self._rearm_unsub = async_call_later(
+            self.hass, (delay + _REARM_MARGIN).total_seconds(), _rearm
+        )
+
+    @callback
+    def _async_on_hass_started(self, _hass: HomeAssistant) -> None:
+        self._startup_unsub = None
+        _LOGGER.debug("[%s] HA started – re-arming advertisement delivery", self.address)
+        self._clear_advertisement_history()
 
     # ── Internal ──────────────────────────────────────────────────────────────
 
@@ -141,10 +222,7 @@ class AdvNotifyCoordinator(BondedProxyMixin, DataUpdateCoordinator):
                 )
             else:
                 self._last_failed_attempt = datetime.now()
-            try:
-                async_clear_advertisement_history(self.hass, self.address)
-            except Exception:  # noqa: BLE001
-                pass
+            self._clear_advertisement_history()
 
     async def _do_connect_and_read(self, service_info: Any) -> None:
         def _disconnected_callback(_client: Any) -> None:
