@@ -130,30 +130,41 @@ class TestGlucoseSessionHistory:
         assert coord._opts == {}
 
 
-# ── GlucoseHistorySensor attributes ────────────────────────────────────────────
+# ── History sensors: rows, restore, merge ──────────────────────────────────────
+
+from custom_components.sig_health_ble.history_base import merge_rows  # noqa: E402
+
+
+def _glucose_sensor(options: dict | None = None, history=None):
+    from custom_components.sig_health_ble.devices.glucose.history_sensor import (
+        GlucoseHistorySensor,
+    )
+    coord = MagicMock()
+    coord.address = "3C:E0:02:01:6F:40"
+    coord.device_name = "Test Meter"
+    coord.data = SimpleNamespace(_history=history or [])
+    entry = SimpleNamespace(entry_id="entry_glucose", title="Meter", options=options or {})
+    sensor = GlucoseHistorySensor(coord, entry)
+    sensor.async_write_ha_state = MagicMock()
+    return sensor
+
+
+def _parsed(seq: int, hour: int, mmol: float = 5.5):
+    from custom_components.sig_health_ble.devices.glucose.parser import (
+        parse_glucose_measurement,
+    )
+    return parse_glucose_measurement(
+        _build_glucose_packet(seq=seq, base_time=datetime(2026, 12, 20, hour, 0), concentration=mmol)
+    )
+
 
 class TestGlucoseHistorySensor:
     """Regression: attributes called _bpm_validity and an undefined `seq`,
     so the measurements list could never be rendered."""
 
     def test_measurements_attribute(self):
-        from custom_components.sig_health_ble.devices.glucose.history_sensor import (
-            GlucoseHistorySensor,
-        )
-        from custom_components.sig_health_ble.devices.glucose.parser import (
-            parse_glucose_measurement,
-        )
-
-        coord = MagicMock()
-        coord.address = "3C:E0:02:01:6F:40"
-        coord.device_name = "Test Meter"
-        entry = SimpleNamespace(entry_id="entry_glucose", title="Meter", options={})
-        sensor = GlucoseHistorySensor(coord, entry)
-        sensor._history = [
-            parse_glucose_measurement(
-                _build_glucose_packet(seq=7, base_time=datetime(2026, 12, 20, 8, 0), concentration=5.5)
-            )
-        ]
+        sensor = _glucose_sensor(history=[_parsed(7, 8)])
+        sensor._handle_coordinator_update()
 
         rows = sensor.extra_state_attributes["measurements"]
         assert len(rows) == 1
@@ -163,3 +174,76 @@ class TestGlucoseHistorySensor:
         assert row["glucose"] is not None
         assert row["valid"] is True and row["status"] == "OK"
         assert row["timestamp"].startswith("2026-12-20T08:00:00")
+        assert sensor.native_value == 1
+        sensor.async_write_ha_state.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_restores_rows_after_restart(self):
+        sensor = _glucose_sensor()
+        last = SimpleNamespace(state="2", attributes={"measurements": [
+            {"timestamp": "2026-12-19T08:00:00+01:00", "glucose": 99.0, "valid": True, "status": "OK"},
+            {"timestamp": "2026-12-20T08:00:00+01:00", "glucose": 101.0, "valid": True, "status": "OK"},
+        ]})
+        with patch("homeassistant.helpers.update_coordinator.CoordinatorEntity.async_added_to_hass"), \
+             patch.object(type(sensor), "async_get_last_state", return_value=last):
+            await sensor.async_added_to_hass()
+
+        rows = sensor.extra_state_attributes["measurements"]
+        assert [r["glucose"] for r in rows] == [101.0, 99.0]   # newest first
+        assert sensor.native_value == 2
+
+    @pytest.mark.asyncio
+    async def test_no_previous_state(self):
+        sensor = _glucose_sensor()
+        with patch("homeassistant.helpers.update_coordinator.CoordinatorEntity.async_added_to_hass"), \
+             patch.object(type(sensor), "async_get_last_state", return_value=None):
+            await sensor.async_added_to_hass()
+        assert sensor.extra_state_attributes["measurements"] == []
+        assert sensor.native_value == 0
+
+    def test_new_transfer_merges_with_restored_rows(self):
+        sensor = _glucose_sensor(history=[_parsed(2, 12), _parsed(1, 8)])
+        # Restored row the device no longer holds + one duplicate of seq 1
+        sensor._rows = [
+            {"timestamp": datetime(2026, 12, 20, 8, 0).astimezone().isoformat(), "glucose": 0.0},
+            {"timestamp": "2026-12-01T08:00:00+01:00", "glucose": 90.0},
+        ]
+        sensor._handle_coordinator_update()
+        rows = sensor.extra_state_attributes["measurements"]
+        assert len(rows) == 3
+        assert [r.get("sequence_number") for r in rows] == [2, 1, None]
+        assert rows[1]["glucose"] != 0.0          # fresh row replaced the stored one
+
+    def test_max_entries_applied(self):
+        sensor = _glucose_sensor(
+            options={CONF_MAX_HISTORY: 2},
+            history=[_parsed(i, 8 + i) for i in range(1, 5)],
+        )
+        sensor._handle_coordinator_update()
+        assert [r["sequence_number"] for r in sensor.extra_state_attributes["measurements"]] == [4, 3]
+
+    def test_validity_frozen_at_receive_time(self):
+        """A stored row keeps its validity; it is not re-evaluated later."""
+        sensor = _glucose_sensor(history=[_parsed(1, 8)])
+        sensor._handle_coordinator_update()
+        first = dict(sensor.extra_state_attributes["measurements"][0])
+        assert sensor.extra_state_attributes["measurements"][0] == first
+
+
+class TestMergeRows:
+    def test_rows_without_timestamp_kept_and_sorted_last(self):
+        out = merge_rows(
+            [{"timestamp": None, "v": 1}, {"timestamp": "2026-12-20T08:00:00+01:00", "v": 2}],
+            [{"timestamp": None, "v": 3}],
+            20,
+        )
+        assert [r["v"] for r in out][0] == 2
+        assert sorted(r["v"] for r in out) == [1, 2, 3]
+
+    def test_mixed_offsets_sorted_chronologically(self):
+        out = merge_rows(
+            [{"timestamp": "2026-07-01T10:00:00+02:00"}, {"timestamp": "2026-07-01T08:30:00+00:00"}],
+            [], 20,
+        )
+        # 08:30Z == 10:30+02:00 → newer than 10:00+02:00
+        assert out[0]["timestamp"] == "2026-07-01T08:30:00+00:00"
