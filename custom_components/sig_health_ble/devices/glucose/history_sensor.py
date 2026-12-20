@@ -1,4 +1,8 @@
+from __future__ import annotations
+
 from datetime import datetime
+from typing import Any
+
 from homeassistant.core import callback
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.components.sensor import SensorEntity
@@ -81,10 +85,10 @@ class GlucoseHistorySensor(CoordinatorEntity, SensorEntity):
 
         entries = []
         for m in self._history:
-            valid, problem = _bpm_validity(m, received_at, window_enabled, window_minutes)
+            valid, problem = _glucose_validity(m, received_at, window_enabled, window_minutes)
             entries.append({
                 "timestamp": m.timestamp.isoformat() if m.timestamp else None,
-                "sequence_number": seq,
+                "sequence_number": m.sequence_number,
                 "glucose":         round(float(m.glucose_mg_dl), 1) if m.glucose_mg_dl is not None else None,
                 "glucose_mmol_l":  round(float(m.glucose_mmol_l), 1) if m.glucose_mmol_l is not None else None,
                 "sample_type":     m.sample_type if m.sample_type is not None else None,

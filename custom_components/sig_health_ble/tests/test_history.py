@@ -128,3 +128,38 @@ class TestGlucoseSessionHistory:
     def test_works_without_config_entry(self):
         coord = GlucoseCoordinator(MagicMock(), "3C:E0:02:01:6F:40", "Test Meter")
         assert coord._opts == {}
+
+
+# ── GlucoseHistorySensor attributes ────────────────────────────────────────────
+
+class TestGlucoseHistorySensor:
+    """Regression: attributes called _bpm_validity and an undefined `seq`,
+    so the measurements list could never be rendered."""
+
+    def test_measurements_attribute(self):
+        from custom_components.sig_health_ble.devices.glucose.history_sensor import (
+            GlucoseHistorySensor,
+        )
+        from custom_components.sig_health_ble.devices.glucose.parser import (
+            parse_glucose_measurement,
+        )
+
+        coord = MagicMock()
+        coord.address = "3C:E0:02:01:6F:40"
+        coord.device_name = "Test Meter"
+        entry = SimpleNamespace(entry_id="entry_glucose", title="Meter", options={})
+        sensor = GlucoseHistorySensor(coord, entry)
+        sensor._history = [
+            parse_glucose_measurement(
+                _build_glucose_packet(seq=7, base_time=datetime(2026, 12, 20, 8, 0), concentration=5.5)
+            )
+        ]
+
+        rows = sensor.extra_state_attributes["measurements"]
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["sequence_number"] == 7
+        assert row["glucose_mmol_l"] == 5.5
+        assert row["glucose"] is not None
+        assert row["valid"] is True and row["status"] == "OK"
+        assert row["timestamp"].startswith("2026-12-20T08:00:00")
