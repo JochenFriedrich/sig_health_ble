@@ -7,10 +7,11 @@ from typing import Any
 
 from bleak import BleakError
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from ...ble_utils import is_auth_error
-from ...notify.coordinator import NotifyCoordinator
+from ...notify.coordinator import NotifyCoordinator, build_history
 from .const import (
     BP_SERVICE_UUID, BP_MEASUREMENT_UUID, INTERMEDIATE_CUFF_UUID,
     NOTIFICATION_TIMEOUT, IDLE_AFTER_LAST_RECORD_TIMEOUT,
@@ -33,7 +34,7 @@ class BPMCoordinator(NotifyCoordinator):
 
     @property
     def _opts(self) -> dict:
-        return self._entry.options
+        return self._entry.options if self._entry is not None else {}
 
     def _on_disconnected(self) -> None:
         self._done_event.set()
@@ -114,15 +115,12 @@ class BPMCoordinator(NotifyCoordinator):
             latest.unit, latest.pulse_rate, latest.timestamp,
         )
 
-        seen = set()
-        deduped = []
-        for item in received:
-            key = item.timestamp
-            if key not in seen:
-                seen.add(key)
-                deduped.append(item)
         max_entries = self._opts.get(CONF_MAX_HISTORY, _DEFAULT_MAX_HISTORY)
-        self._history = sorted(deduped, key=lambda x: x.timestamp or datetime.min, reverse=True)[:max_entries]
+        self._history = build_history(
+            received, max_entries,
+            # Records without timestamp can't be told apart – keep them all
+            dedup_key=lambda m: m.timestamp if m.timestamp is not None else id(m),
+        )
         latest._history = self._history
         self._last_measurement = latest
         self.async_set_updated_data(latest)

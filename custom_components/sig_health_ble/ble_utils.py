@@ -10,6 +10,17 @@ from bleak import BleakError
 _LOGGER = logging.getLogger(__name__)
 
 
+try:  # newer HA re-exports it from habluetooth
+    from homeassistant.components.bluetooth import (  # noqa: F401
+        async_clear_advertisement_history,
+    )
+except ImportError:  # pragma: no cover - depends on HA version
+    def async_clear_advertisement_history(hass: Any, address: str) -> None:
+        """Fallback: call habluetooth's manager directly."""
+        from habluetooth import get_manager
+        get_manager().async_clear_advertisement_history(address)
+
+
 class PairingRequiresManualSetup(Exception):
     """Raised when pairing failed in a way that strongly suggests the device
     needs passkey/numeric-comparison confirmation, which stock bluetooth_proxy

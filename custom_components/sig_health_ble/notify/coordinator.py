@@ -12,22 +12,55 @@ Subclasses implement _do_session(client) for device-specific GATT logic.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
-from typing import Any
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Hashable, Iterable, TypeVar
 
 from bleak_retry_connector import establish_connection, BleakClientWithServiceCache
 
-from homeassistant.components.bluetooth import async_clear_advertisement_history
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
-from ..ble_utils import ensure_paired, PairingRequiresManualSetup
+from ..ble_utils import (
+    async_clear_advertisement_history,
+    ensure_paired,
+    PairingRequiresManualSetup,
+)
 from ..const import PAIR_TIMEOUT
 from ..proxy_mixin import BondedProxyMixin
 
 _LOGGER = logging.getLogger(__name__)
 _POLL_INTERVAL = timedelta(hours=24)
 _COOLDOWN_AFTER_FAILURE = timedelta(minutes=2)
+
+# Parsed device timestamps are timezone-aware (.astimezone()); a naive
+# datetime.min would raise TypeError when compared against them.
+_MIN_TS = datetime.min.replace(tzinfo=timezone.utc)
+
+_T = TypeVar("_T")
+
+
+def build_history(
+    records: Iterable[_T],
+    max_entries: int,
+    dedup_key: Callable[[_T], Hashable],
+) -> list[_T]:
+    """Deduplicate *records* by *dedup_key* and return the newest *max_entries*.
+
+    Records without a timestamp sort last.
+    """
+    seen: set[Hashable] = set()
+    deduped: list[_T] = []
+    for item in records:
+        key = dedup_key(item)
+        if key not in seen:
+            seen.add(key)
+            deduped.append(item)
+    return sorted(
+        deduped,
+        key=lambda x: getattr(x, "timestamp", None) or _MIN_TS,
+        reverse=True,
+    )[:max_entries]
+
 
 class NotifyCoordinator(BondedProxyMixin, DataUpdateCoordinator):
     """Coordinator for BPM and Glucose: connect on advertisement, drain via notify.

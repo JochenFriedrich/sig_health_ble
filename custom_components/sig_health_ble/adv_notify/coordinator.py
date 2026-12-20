@@ -35,14 +35,11 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
-try:  # newer HA re-exports it from habluetooth
-    from homeassistant.components.bluetooth import async_clear_advertisement_history
-except ImportError:  # pragma: no cover - depends on HA version
-    def async_clear_advertisement_history(hass: HomeAssistant, address: str) -> None:
-        from habluetooth import get_manager
-        get_manager().async_clear_advertisement_history(address)
-
-from ..ble_utils import ensure_paired, PairingRequiresManualSetup
+from ..ble_utils import (
+    async_clear_advertisement_history,
+    ensure_paired,
+    PairingRequiresManualSetup,
+)
 from ..const import PAIR_TIMEOUT
 from ..proxy_mixin import BondedProxyMixin
 

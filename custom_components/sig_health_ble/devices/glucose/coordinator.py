@@ -8,10 +8,12 @@ from typing import Any
 
 from bleak import BleakError
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from ...ble_utils import is_auth_error
-from ...notify.coordinator import NotifyCoordinator
+from ...const import CONF_MAX_HISTORY, _DEFAULT_MAX_HISTORY
+from ...notify.coordinator import NotifyCoordinator, build_history
 from .const import (
     GLUCOSE_SERVICE_UUID, GLUCOSE_MEASUREMENT_UUID, GLUCOSE_CONTEXT_UUID, RACP_UUID,
     RACP_OP_REPORT_STORED_RECORDS, RACP_OPERATOR_ALL,
@@ -31,10 +33,23 @@ _RACP_REPORT_ALL = bytes([RACP_OP_REPORT_STORED_RECORDS, RACP_OPERATOR_ALL])
 class GlucoseCoordinator(NotifyCoordinator):
     """Coordinator for a single glucose meter device."""
 
-    def __init__(self, hass: HomeAssistant, address: str, name: str, entry_id: str = "") -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        address: str,
+        name: str,
+        config_entry: ConfigEntry | None = None,
+        entry_id: str = "",
+    ) -> None:
         super().__init__(hass, address, name, entry_id=entry_id)
+        self._entry = config_entry
         self._last_measurement: GlucoseMeasurement | None = None
+        self._history: list[GlucoseMeasurement] = []
         self._racp_done_event: asyncio.Event = asyncio.Event()
+
+    @property
+    def _opts(self) -> dict:
+        return self._entry.options if self._entry is not None else {}
 
     def _on_disconnected(self) -> None:
         self._racp_done_event.set()
@@ -173,15 +188,11 @@ class GlucoseCoordinator(NotifyCoordinator):
             latest.sequence_number, latest.glucose_mmol_l or 0, latest.timestamp,
         )
 
-        seen = set()
-        deduped = []
-        for item in received_measurements:
-            key = item.timestamp
-            if key not in seen:
-                seen.add(key)
-                deduped.append(item)
         max_entries = self._opts.get(CONF_MAX_HISTORY, _DEFAULT_MAX_HISTORY)
-        self._history = sorted(deduped, key=lambda x: x.timestamp or datetime.min, reverse=True)[:max_entries]
+        # Records are already unique per sequence number (dict key)
+        self._history = build_history(
+            measurements, max_entries, dedup_key=lambda m: m.sequence_number
+        )
         latest._history = self._history
 
         self._last_measurement = latest

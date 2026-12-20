@@ -101,7 +101,9 @@ def _build_coordinator(
 
     if device_type == DEVICE_TYPE_GLUCOSE:
         from .devices.glucose.coordinator import GlucoseCoordinator
-        return GlucoseCoordinator(hass, address, name, entry_id=entry.entry_id)
+        return GlucoseCoordinator(
+            hass, address, name, config_entry=entry, entry_id=entry.entry_id
+        )
 
     if device_type == DEVICE_TYPE_SCALE:
         from .devices.scale.coordinator import ScaleCoordinator
