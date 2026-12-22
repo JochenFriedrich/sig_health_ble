@@ -227,6 +227,8 @@ Published to HA sensors
 30-minute cooldown prevents reconnecting on every beacon
 ```
 
+The scale's clock is set to local time on every connection via the Current Time Service (`0x1805` / `0x2A2B`), if the scale offers it. Scales report bare local time without a time zone, so without this *Last Measurement Time* would be off by an hour after a DST change. The new time applies from the next measurement on.
+
 Weight scales do not require an RACP write — they auto-stream records immediately on subscribe, same as blood pressure monitors.
 
 ---

@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant
 
 from ...ble_utils import is_auth_error
 from ...ble_device_info import read_device_info
+from ...ble_time import sync_current_time
 from ...adv_notify.coordinator import AdvNotifyCoordinator
 from .const import (
     WEIGHT_SCALE_SERVICE_UUID, BODY_COMPOSITION_SERVICE_UUID,
@@ -141,6 +142,11 @@ class ScaleCoordinator(AdvNotifyCoordinator):
         # UDS consent (skip if no User Data Service)
         if self._has_uds(client):
             await self._ensure_consent(client)
+
+        # The scale sends bare local time and knows no DST. Set its clock on
+        # every connection; takes effect from the next measurement on.
+        if not self._done_event.is_set():
+            await sync_current_time(client, self.address)
 
         # Phase 1 — wait for first indication
         if not self._done_event.is_set() and not first_indication_event.is_set():
