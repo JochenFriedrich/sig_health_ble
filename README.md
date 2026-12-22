@@ -219,7 +219,7 @@ Subscribe to 0x2A9D (weight) + 0x2A9C (body composition, if present)
 Device streams all stored records from both services in parallel
         │
         ▼
-Shared idle timer fires 3 s after last indication
+Shared idle timer fires 5 s after last indication
 Latest weight + latest BCM record merged into ScaleMeasurement
 Published to HA sensors
         │

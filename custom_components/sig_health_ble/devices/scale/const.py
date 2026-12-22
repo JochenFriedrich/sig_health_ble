@@ -66,7 +66,7 @@ UNIT_OHM  = "Ω"
 # ── Timing ────────────────────────────────────────────────────────────────────
 PAIR_TIMEOUT                   = 30.0
 FIRST_INDICATION_TIMEOUT       = 60.0
-IDLE_AFTER_LAST_RECORD_TIMEOUT = 30.0
+IDLE_AFTER_LAST_RECORD_TIMEOUT = 5.0
 UCP_WRITE_TIMEOUT              = 5.0
 UCP_RESPONSE_TIMEOUT           = 10.0
 
