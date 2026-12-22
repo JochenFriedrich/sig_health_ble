@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any
 
 from bleak import BleakError
@@ -32,6 +33,17 @@ class PairingRequiresManualSetup(Exception):
     """
 
 
+class StaleBondError(BleakError):
+    """Raised when the proxy tried to encrypt with a key the device has dropped.
+
+    ESP-IDF reports this as ESP_AUTH_SMP_ENC_FAIL (97) and erases its own bond,
+    so reconnecting right away pairs from scratch.
+    """
+
+
+_ESP_AUTH_SMP_ENC_FAIL = re.compile(r"pairing failed due to error: 97\b", re.IGNORECASE)
+
+
 def is_auth_error(exc: BleakError) -> bool:
     """Return True if the BleakError indicates an authentication/encryption failure."""
     msg = str(exc).lower()
@@ -59,7 +71,9 @@ def _looks_like_passkey_stuck(exc: BaseException) -> bool:
     return "error=5" in msg or "error=8" in msg or "timed out" in msg
 
 
-async def ensure_paired(client: Any, address: str, pair_timeout: float) -> None:
+async def ensure_paired(
+    client: Any, address: str, pair_timeout: float, *, raise_on_stale_bond: bool = False
+) -> None:
     """Attempt to pair/bond with the device; handle proxies and failures gracefully.
 
     On BlueZ (Linux / HAOS):
@@ -75,6 +89,9 @@ async def ensure_paired(client: Any, address: str, pair_timeout: float) -> None:
         passkey nobody can answer" — it raises PairingRequiresManualSetup
         when the failure signature matches the latter so the coordinator can
         surface a repair flow instead of silently retrying forever.
+
+    With raise_on_stale_bond, a failed encryption with an outdated key raises
+    StaleBondError so the caller can reconnect immediately.
     """
     try:
         _LOGGER.debug("[%s] Calling client.pair() …", address)
@@ -96,6 +113,8 @@ async def ensure_paired(client: Any, address: str, pair_timeout: float) -> None:
         )
         raise PairingRequiresManualSetup(str(exc)) from exc
     except BleakError as exc:
+        if raise_on_stale_bond and _ESP_AUTH_SMP_ENC_FAIL.search(str(exc)):
+            raise StaleBondError(str(exc)) from exc
         if "already" in str(exc).lower() or "paired" in str(exc).lower():
             _LOGGER.debug("[%s] Device reports already paired: %s", address, exc)
         elif _looks_like_passkey_stuck(exc):

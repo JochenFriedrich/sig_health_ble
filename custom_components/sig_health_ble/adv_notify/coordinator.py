@@ -24,6 +24,7 @@ Subclasses supply:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta
 from typing import Any
@@ -39,6 +40,7 @@ from ..ble_utils import (
     async_clear_advertisement_history,
     ensure_paired,
     PairingRequiresManualSetup,
+    StaleBondError,
 )
 from ..const import PAIR_TIMEOUT
 from ..proxy_mixin import BondedProxyMixin
@@ -50,6 +52,8 @@ COOLDOWN_AFTER_MEASUREMENT = timedelta(minutes=30)
 COOLDOWN_AFTER_FAILURE     = timedelta(minutes=2)
 # Small margin so the re-armed advertisement lands safely after cooldown expiry
 _REARM_MARGIN              = timedelta(seconds=2)
+# Pause before reconnecting after a stale bond, so the old link is fully down
+_STALE_BOND_RETRY_DELAY    = 1.0
 
 
 class AdvNotifyCoordinator(BondedProxyMixin, DataUpdateCoordinator):
@@ -222,6 +226,21 @@ class AdvNotifyCoordinator(BondedProxyMixin, DataUpdateCoordinator):
             self._clear_advertisement_history()
 
     async def _do_connect_and_read(self, service_info: Any) -> None:
+        """Run one session; reconnect once at once if the proxy's bond was stale.
+
+        The BF105 drops its bond after every transfer while the proxy keeps the
+        key, so the first pairing of each measurement fails. The failure makes
+        the proxy erase the key, and the next attempt pairs from scratch.
+        """
+        try:
+            await self._run_session(service_info)
+        except StaleBondError as err:
+            _LOGGER.info("[%s] Proxy used an outdated key (%s) – reconnecting",
+                         self.address, err)
+            await asyncio.sleep(_STALE_BOND_RETRY_DELAY)
+            await self._run_session(service_info)
+
+    async def _run_session(self, service_info: Any) -> None:
         def _disconnected_callback(_client: Any) -> None:
             _LOGGER.debug("[%s] Device disconnected", self.address)
             self._on_disconnected()
@@ -236,7 +255,9 @@ class AdvNotifyCoordinator(BondedProxyMixin, DataUpdateCoordinator):
         )
         try:
             _LOGGER.info("[%s] Connected – pairing …", self.address)
-            await ensure_paired(client, self.address, PAIR_TIMEOUT)
+            await ensure_paired(
+                client, self.address, PAIR_TIMEOUT, raise_on_stale_bond=True
+            )
             await self._do_session(client)
         finally:
             try:
