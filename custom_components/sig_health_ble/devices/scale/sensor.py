@@ -236,8 +236,11 @@ class ScaleSensor(SigHealthBleEntity):
 
     @property
     def available(self) -> bool:
-        if not super().available or self.coordinator.data is None:
+        if not super().available:
             return False
+        if self.coordinator.data is None:
+            # Between restart and the next measurement: show the restored value
+            return self._has_restored_value
         if self.entity_description.optional:
             return self.entity_description.value_fn(self.coordinator.data) is not None
         return True
@@ -246,7 +249,7 @@ class ScaleSensor(SigHealthBleEntity):
     def extra_state_attributes(self) -> dict:
         m = self.coordinator.data
         if m is None:
-            return {}
+            return dict(self._restored_attributes)
         attrs: dict = {}
         if m.weight:
             attrs["weight_unit_from_device"] = m.weight.unit
@@ -260,8 +263,3 @@ class ScaleSensor(SigHealthBleEntity):
             attrs["device_timestamp"] = m.timestamp.isoformat()
         return attrs
 
-    def _restore_value(self, state: str) -> Any:
-        try:
-            return float(state)
-        except (ValueError, TypeError):
-            return state
