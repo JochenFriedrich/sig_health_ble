@@ -70,7 +70,7 @@ def _build_glucose_packet(
             raw_val = concentration / 100000.0
             mantissa = round(raw_val / 1e-5)
         data += struct.pack("<H", _sfloat(mantissa, -5))
-        data.append(((sample_type & 0xF) << 4) | (sample_location & 0xF))
+        data.append(((sample_location & 0xF) << 4) | (sample_type & 0xF))
     if sensor_status is not None:
         data += struct.pack("<H", sensor_status)
     return bytes(data)
@@ -101,7 +101,7 @@ def _build_context_packet(
     if meal is not None:
         data.append(meal)
     if flags & CTX_FLAG_TESTER_HEALTH:
-        data.append(((tester & 0xF) << 4) | (health & 0xF))
+        data.append(((health & 0xF) << 4) | (tester & 0xF))
     if exercise_duration_s is not None:
         data += struct.pack("<HB", exercise_duration_s, exercise_intensity_pct or 0)
     if medication_id is not None:
@@ -236,8 +236,9 @@ class TestStatusDerivedProperties:
         assert m.status_flags_hex == "0x0000"
 
     def test_measurement_valid_false_when_bits_set(self):
+        # 0x0004 = sample size insufficient (battery low / time fault are advisory)
         m = parse_glucose_measurement(
-            _build_glucose_packet(concentration=5.5, sensor_status=0x0001)
+            _build_glucose_packet(concentration=5.5, sensor_status=0x0004)
         )
         assert m.measurement_valid is False
 
@@ -365,3 +366,52 @@ class TestContextLinking:
         latest = max(with_ts, key=lambda m: m.timestamp)
         assert latest.sequence_number == 2
         assert latest.glucose_mmol_l == pytest.approx(7.0, abs=0.1)
+
+
+
+# ── Spec nibble order + advisory status flags (real meter record) ─────────────
+
+# Record 98 from the meter, 24.12.2026: 202 mg/dL, base time 22:11:37 with a
+# -53 min time offset, type/location byte 0xF8, status 0x0800 (time fault).
+_REAL_RECORD = bytes.fromhex("0b6200ea070c18160b25cbffcab0f80008")
+
+
+class TestRealMeterRecord:
+    def test_values(self):
+        m = parse_glucose_measurement(_REAL_RECORD)
+        assert m.sequence_number == 98
+        assert m.glucose_mg_dl == pytest.approx(202.0)
+        assert m.timestamp.strftime("%H:%M:%S") == "21:18:37"
+
+    def test_type_and_location_nibble_order(self):
+        m = parse_glucose_measurement(_REAL_RECORD)
+        assert m.sample_type == "Undetermined Plasma"
+        assert m.sample_location == "Not Available"
+
+    def test_time_fault_is_advisory(self):
+        m = parse_glucose_measurement(_REAL_RECORD)
+        assert m.time_fault is True
+        assert m.status_summary == "time_fault"
+        assert m.measurement_valid is True
+
+    def test_asymmetric_type_location(self):
+        m = parse_glucose_measurement(
+            _build_glucose_packet(concentration=6.0, sample_type=0x2, sample_location=0x1)
+        )
+        assert m.sample_type == "Capillary Plasma"
+        assert m.sample_location == "Finger"
+
+
+class TestStatusValidity:
+    @pytest.mark.parametrize("status,valid", [
+        (0x0000, True),
+        (0x0001, True),    # battery low
+        (0x0800, True),    # time fault
+        (0x0801, True),
+        (0x0004, False),   # sample size insufficient
+        (0x0802, False),   # time fault + sensor malfunction
+    ])
+    def test_validity(self, status, valid):
+        data = bytearray(_REAL_RECORD)
+        data[-2:] = status.to_bytes(2, "little")
+        assert parse_glucose_measurement(bytes(data)).measurement_valid is valid

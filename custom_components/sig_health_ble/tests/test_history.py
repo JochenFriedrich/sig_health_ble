@@ -247,3 +247,18 @@ class TestMergeRows:
         )
         # 08:30Z == 10:30+02:00 → newer than 10:00+02:00
         assert out[0]["timestamp"] == "2026-07-01T08:30:00+00:00"
+
+
+
+class TestGlucoseHistoryAdvisoryStatus:
+    def test_time_fault_row_valid_with_status(self):
+        from custom_components.sig_health_ble.devices.glucose.parser import (
+            parse_glucose_measurement,
+        )
+        m = parse_glucose_measurement(bytes.fromhex("0b6200ea070c18160b25cbffcab0f80008"))
+        sensor = _glucose_sensor(history=[m])
+        sensor._handle_coordinator_update()
+        row = sensor.extra_state_attributes["measurements"][0]
+        assert row["valid"] is True
+        assert row["status"] == "time_fault"
+        assert row["sample_type"] == "Undetermined Plasma"

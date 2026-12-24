@@ -16,19 +16,21 @@ def _glucose_validity(
     window_enabled: bool,
     window_minutes: int,
 ) -> tuple[bool, str]:
-    """Return (valid, problem_description) for a GlucoseMeasurement."""
-    # Status flags
-    if m.status_raw is not None and m.status_raw != 0:
+    """Return (valid, status_text) for a GlucoseMeasurement.
+
+    status_text is empty for a clean reading; advisory flags (battery low,
+    time fault) are reported there while the reading stays valid.
+    """
+    summary = ""
+    if m.status_raw:
         summary = m.status_summary or f"flags 0x{m.status_raw:04x}"
-        return False, summary
-    # measurement_valid=False with no status bits set (shouldn't happen, but guard)
-    if m.measurement_valid is False:
-        return False, "invalid measurement"
+        if m.measurement_valid is False:
+            return False, summary
     # Timestamp window
     ts_ok, ts_reason = timestamp_ok(m.timestamp, received_at, window_enabled, window_minutes)
     if not ts_ok:
-        return False, ts_reason
-    return True, ""
+        return False, ", ".join(x for x in (summary, ts_reason) if x)
+    return True, summary
 
 
 class GlucoseHistorySensor(HistorySensorBase):
@@ -57,5 +59,5 @@ class GlucoseHistorySensor(HistorySensorBase):
             "sample_type":     m.sample_type,
             "sample_location": m.sample_location,
             "valid":           valid,
-            "status":          "OK" if valid else problem,
+            "status":          problem or "OK",
         }

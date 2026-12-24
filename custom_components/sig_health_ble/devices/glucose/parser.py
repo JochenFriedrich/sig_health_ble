@@ -22,6 +22,9 @@ _LOGGER = logging.getLogger(__name__)
 
 _SFLOAT_NAN     = 0x07FF
 _SFLOAT_NRES    = 0x0800
+
+# Sensor Status Annunciation bits that don't invalidate the reading
+_ADVISORY_STATUS_BITS = 0x0001 | 0x0800   # battery low, time fault
 _SFLOAT_POS_INF = 0x07FE
 _SFLOAT_NEG_INF = 0x0802
 
@@ -98,9 +101,15 @@ class GlucoseMeasurement:
 
     @property
     def measurement_valid(self) -> Optional[bool]:
+        """False only for flags that make the reading itself unreliable.
+
+        "Device battery low" (0x0001) and "time fault" (0x0800 — the meter's
+        clock may be inaccurate) are advisories: the glucose value is still
+        a valid result. They remain visible in status_summary.
+        """
         if self.status_raw is None:
             return None
-        return self.status_raw == 0
+        return (self.status_raw & ~_ADVISORY_STATUS_BITS) == 0
 
     @property
     def status_flags_hex(self) -> Optional[str]:
@@ -176,8 +185,11 @@ def parse_glucose_measurement(data: bytes) -> GlucoseMeasurement:
             if conc_float is not None:
                 result.glucose_mg_dl  = round(conc_float * KG_L_TO_MG_DL, 1)
                 result.glucose_mmol_l = round(result.glucose_mg_dl / 18.016, 2)
-        type_nibble     = (type_location_byte >> 4) & 0x0F
-        location_nibble =  type_location_byte        & 0x0F
+        # GLS spec: Type in the least significant nibble, Sample Location in
+        # the most significant one (e.g. 0xF8 = undetermined plasma, location
+        # not available).
+        type_nibble     =  type_location_byte        & 0x0F
+        location_nibble = (type_location_byte >> 4) & 0x0F
         result.sample_type     = SAMPLE_TYPE.get(type_nibble, f"Unknown(0x{type_nibble:X})")
         result.sample_location = SAMPLE_LOCATION.get(location_nibble, f"Unknown(0x{location_nibble:X})")
 
@@ -219,8 +231,10 @@ def parse_glucose_context(data: bytes) -> GlucoseMeasurementContext:
         ctx.meal = MEAL_LABEL.get(meal, f"Unknown(0x{meal:X})")
     if flags & CTX_FLAG_TESTER_HEALTH and len(data) > offset:
         th = data[offset]; offset += 1
-        ctx.tester = TESTER_LABEL.get((th >> 4) & 0x0F, "Unknown")
-        ctx.health = HEALTH_LABEL.get(th & 0x0F, "Unknown")
+        # GLS spec: Tester in the least significant nibble, Health in the
+        # most significant one.
+        ctx.tester = TESTER_LABEL.get(th & 0x0F, "Unknown")
+        ctx.health = HEALTH_LABEL.get((th >> 4) & 0x0F, "Unknown")
     if flags & CTX_FLAG_EXERCISE and len(data) >= offset + 3:
         (ctx.exercise_duration_s,) = struct.unpack_from("<H", data, offset); offset += 2
         ctx.exercise_intensity_pct = data[offset]; offset += 1
