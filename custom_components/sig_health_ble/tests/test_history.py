@@ -262,3 +262,58 @@ class TestGlucoseHistoryAdvisoryStatus:
         assert row["valid"] is True
         assert row["status"] == "time_fault"
         assert row["sample_type"] == "Undetermined Plasma"
+
+
+# ── Glucose: device clock sync via Current Time Service ────────────────────────
+
+class _GlucoseClientWithCts(_GlucoseClient):
+    CTS_HANDLE = 30
+
+    def __init__(self, packets, writable=True):
+        super().__init__(packets)
+        from custom_components.sig_health_ble.ble_time import (
+            CURRENT_TIME_SERVICE_UUID, CURRENT_TIME_UUID,
+        )
+        props = ["read", "write", "notify"] if writable else ["read", "notify"]
+        self.services.append(FakeService(uuid=CURRENT_TIME_SERVICE_UUID, characteristics=[
+            make_char(CURRENT_TIME_UUID, self.CTS_HANDLE, props),
+        ]))
+
+
+class TestGlucoseClockSync:
+    @pytest.mark.asyncio
+    async def test_clock_set_after_transfer(self):
+        coord = _make_glucose_coordinator()
+        client = _GlucoseClientWithCts([
+            _build_glucose_packet(seq=1, base_time=datetime(2026, 12, 24, 21, 18), concentration=11.2),
+        ])
+        with patch.object(coord, "async_set_updated_data") as publish:
+            await asyncio.wait_for(coord._do_session(client), timeout=5)
+
+        publish.assert_called_once()
+        handles = [h for h, _ in client._written]
+        assert handles == [_GlucoseClient.RACP_HANDLE, _GlucoseClientWithCts.CTS_HANDLE]
+        cts_value = client._written[-1][1]
+        assert len(cts_value) == 10
+        assert int.from_bytes(cts_value[0:2], "little") == datetime.now().year
+
+    @pytest.mark.asyncio
+    async def test_no_writable_cts_still_publishes(self):
+        coord = _make_glucose_coordinator()
+        client = _GlucoseClientWithCts([
+            _build_glucose_packet(seq=1, base_time=datetime(2026, 12, 24, 21, 18), concentration=11.2),
+        ], writable=False)
+        with patch.object(coord, "async_set_updated_data") as publish:
+            await asyncio.wait_for(coord._do_session(client), timeout=5)
+        publish.assert_called_once()
+        assert [h for h, _ in client._written] == [_GlucoseClient.RACP_HANDLE]
+
+    @pytest.mark.asyncio
+    async def test_without_cts_service(self):
+        coord = _make_glucose_coordinator()
+        client = _GlucoseClient([
+            _build_glucose_packet(seq=1, base_time=datetime(2026, 12, 24, 21, 18), concentration=11.2),
+        ])
+        with patch.object(coord, "async_set_updated_data") as publish:
+            await asyncio.wait_for(coord._do_session(client), timeout=5)
+        publish.assert_called_once()

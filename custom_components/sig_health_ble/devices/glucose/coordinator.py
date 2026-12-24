@@ -11,6 +11,7 @@ from bleak import BleakError
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
+from ...ble_time import sync_current_time
 from ...ble_utils import is_auth_error
 from ...const import CONF_MAX_HISTORY, _DEFAULT_MAX_HISTORY
 from ...notify.coordinator import NotifyCoordinator, build_history
@@ -137,6 +138,7 @@ class GlucoseCoordinator(NotifyCoordinator):
             _LOGGER.warning("[%s] No records within %ds", self.address, FIRST_RECORD_TIMEOUT)
             if idle_handle[0] is not None:
                 idle_handle[0].cancel()
+            await sync_current_time(client, self.address)
             return
 
         # Phase 2 — drain until RACP signals done
@@ -151,6 +153,11 @@ class GlucoseCoordinator(NotifyCoordinator):
 
         if idle_handle[0] is not None:
             idle_handle[0].cancel()
+
+        # Meters report bare local time; keep their clock in sync (DST, drift).
+        # Done after the transfer so the records just read are not affected.
+        # No-op when the meter has no writable Current Time characteristic.
+        await sync_current_time(client, self.address)
 
         if racp_result[0] == RACP_RESPONSE_NO_RECORDS:
             _LOGGER.info("[%s] Device reports no stored records", self.address)

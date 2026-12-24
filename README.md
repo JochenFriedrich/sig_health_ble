@@ -197,6 +197,8 @@ DataUpdateCoordinator pushes update to sensor entities
 
 Glucose meters use an explicit command/response protocol called **RACP (Record Access Control Point)**: after subscribing, the integration writes `[0x01, 0x01]` (Report All Stored Records) to `0x2A52`. The device streams all stored records and signals completion with a `[0x06, 0x00, 0x01, 0x01]` RACP response.
 
+After the transfer, the glucose meter's clock is set to local time via the Current Time Service (`0x1805` / `0x2A2B`), if the meter offers it as writable. A meter whose clock has drifted flags its readings with *time fault* (`status_summary`); the reading itself stays valid. The new time applies from the next measurement on.
+
 ### Weight Scales (advertisement-triggered notify pattern)
 
 ```
