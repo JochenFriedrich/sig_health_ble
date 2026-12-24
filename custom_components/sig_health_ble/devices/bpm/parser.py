@@ -104,7 +104,10 @@ def parse_blood_pressure_measurement(data: bytes) -> BloodPressureMeasurement:
     sys_raw, dia_raw, map_raw = struct.unpack_from("<HHH", data, 1)
     result.systolic               = _sfloat_to_float(sys_raw)
     result.diastolic              = _sfloat_to_float(dia_raw)
-    result.mean_arterial_pressure = _sfloat_to_float(map_raw)
+    # Devices that don't compute MAP (e.g. Sanitas SBM70) send 0 instead of
+    # the SFLOAT NaN the spec asks for; a MAP of 0 is never a real reading.
+    map_value = _sfloat_to_float(map_raw)
+    result.mean_arterial_pressure = map_value if map_value else None
     offset = 7
 
     if flags & FLAG_TIMESTAMP:

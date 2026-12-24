@@ -60,6 +60,7 @@ _PRESSURE_DESCRIPTIONS: tuple[BPMSensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=0,
         value_fn=lambda m: m.mean_arterial_pressure,
+        optional=True,  # not every monitor computes MAP
     ),
 )
 

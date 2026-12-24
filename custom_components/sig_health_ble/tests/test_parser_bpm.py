@@ -255,3 +255,26 @@ class TestFullPacket:
         assert m.user_id == 1
         assert m.measurement_valid is True
         assert m.status_summary == "OK"
+
+
+# ── Mean arterial pressure not provided by the device ─────────────────────────
+
+class TestMapNotProvided:
+    def test_zero_map_is_none(self):
+        m = parse_blood_pressure_measurement(_build_packet(125, 76, 0))
+        assert m.mean_arterial_pressure is None
+        assert m.systolic == pytest.approx(125.0)
+        assert m.diastolic == pytest.approx(76.0)
+
+    def test_real_sbm70_packet(self):
+        # SBM70 record from the HA log, 24.12.2026 21:15: 125/76, pulse 70, MAP 0
+        m = parse_blood_pressure_measurement(
+            bytes.fromhex("1e7d004c000000ea070c18150f004600000000")
+        )
+        assert (m.systolic, m.diastolic, m.pulse_rate) == (125.0, 76.0, 70.0)
+        assert m.mean_arterial_pressure is None
+
+    def test_nan_map_is_none(self):
+        data = bytearray(_build_packet(120, 80, 93))
+        data[5:7] = (0x07FF).to_bytes(2, "little")
+        assert parse_blood_pressure_measurement(bytes(data)).mean_arterial_pressure is None

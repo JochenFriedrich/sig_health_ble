@@ -126,3 +126,15 @@ class TestRestoreAfterRestart:
         await _restore(sensor, SimpleNamespace(state="82.4", attributes={}))
         sensor.coordinator.last_update_success = False
         assert sensor.available is False
+
+
+class TestMeanArterialPressureOptional:
+    def test_unavailable_when_device_sends_no_map(self):
+        from custom_components.sig_health_ble.devices.bpm.parser import (
+            parse_blood_pressure_measurement,
+        )
+        m = parse_blood_pressure_measurement(
+            bytes.fromhex("1e7d004c000000ea070c18150f004600000000")
+        )
+        assert _bpm("mean_arterial_pressure", m).available is False
+        assert _bpm("systolic", m).available is True
